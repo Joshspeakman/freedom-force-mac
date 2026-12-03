@@ -312,6 +312,8 @@ void rt_seh_pop(RtSehPad *p);
 typedef void (*GuestFn)(Ctx *);
 void     rt_call(Ctx *c, uint32_t target);       /* indirect call: function table or import thunk; fatal if unknown */
 void     rt_import(Ctx *c, uint32_t index);      /* imported function `index` (return address on the guest stack) */
+void    *rt_sj_site(Ctx *c);                      /* win32/setjmp.c: the host jmp_buf of a setjmp call site (lift.py) */
+void     rt_sj_save(Ctx *c);                      /* win32/setjmp.c: a linked-in _setjmp3 */
 void     rt_unhandled(Ctx *c, uint32_t pc, const char *what) __attribute__((noreturn));
 void     rt_div_fault(Ctx *c, uint32_t pc) __attribute__((noreturn));
 uint64_t rt_rdtsc(void);

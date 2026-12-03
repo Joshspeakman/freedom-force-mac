@@ -5,6 +5,7 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/QuartzCore.h>
+#import <GameController/GameController.h>
 #ifndef DS_BUILD
 #define DS_BUILD "dev"
 #endif
@@ -12,6 +13,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <mach/mach_time.h>
+#include <mach-o/dyld.h>
 #import "../../src/renderer/renderer.h"
 #include "../../src/dsr/dsr_proto.h"
 #include "../../src/dsr/dsr_shm.h"
@@ -572,6 +574,46 @@ static void ensure_resolution(const char *drive_c)
  * with none yet, GOG's default (640x480) is copied there first. The launcher's resolution (DS_RESOLUTION) is written
  * on every start; without one, a first start uses this screen's size, and later ones keep what the player chose in the
  * game. Test runs keep the game's own unless DS_RESOLUTION is given. */
+#ifdef FF3R_EDITION
+/* Freedom Force vs the 3rd Reich keeps the same file (CGameOptionsMgr, "HDR4") in Local AppData (Irrational Games/
+ * Freedom Force vs the 3rd Reich/Settings/options.dat), the width and height at 0x117 and 0x11b (GOG 1.0; 640x480
+ * followed by the depth, 32). Its game folder has no default copy: on a first start the game writes its defaults
+ * there before it creates its Direct3D device (W32_FILELOG), so the host catches that write as the file is closed
+ * (files.c w32_file_close_hook), puts the resolution in and starts again from the top, before any window is shown. */
+static char ff3r_opts[1400]; static int ff3r_w, ff3r_h; static char **ff3r_argv;
+static int ff3r_patch(const char *path)
+{
+    NSMutableData *d = [NSMutableData dataWithContentsOfFile:@(path)];
+    static const char head[] = "HDR4\x0f\0\0\0CGameOptionsMgr";
+    if (!d || d.length < 0x123 || memcmp(d.bytes, head, sizeof head - 1)) { fprintf(stderr, HOST_NAME ": options.dat not recognised; resolution left to the game\n"); return 0; }
+    uint32_t v[2] = {(uint32_t)ff3r_w, (uint32_t)ff3r_h}; [d replaceBytesInRange:NSMakeRange(0x117, 8) withBytes:v];
+    if (![d writeToFile:@(path) atomically:NO]) return 0;
+    fprintf(stderr, HOST_NAME ": resolution %dx%d (%s)\n", ff3r_w, ff3r_h, path); return 1;
+}
+extern void (*w32_file_close_hook)(const char *host_path);
+static void ff3r_first_options(const char *path)
+{
+    if (strcmp(path, ff3r_opts)) return;
+    w32_file_close_hook = 0;
+    if (!ff3r_patch(path)) return;
+    char self[2048]; uint32_t n = sizeof self;
+    if (_NSGetExecutablePath(self, &n)) return;
+    fprintf(stderr, HOST_NAME ": first start: the game's options made; starting again at that resolution\n");
+    setenv("DS_NO_LAUNCHER", "1", 1);                         /* the choices are in the environment already */
+    execv(self, ff3r_argv);
+}
+static void ff_resolution(const char *drive_c, const char *game)
+{
+    (void)game;
+    if (getenv("DS_TEST") && !getenv("DS_RESOLUTION")) return;
+    int w = w32_screen_w, h = w32_screen_h, force = 0; const char *r = getenv("DS_RESOLUTION");
+    if (r && sscanf(r, "%dx%d", &w, &h) == 2 && w >= 640 && h >= 480) force = 1; else { w = w32_screen_w; h = w32_screen_h; }
+    ff3r_w = w; ff3r_h = h;
+    snprintf(ff3r_opts, sizeof ff3r_opts, "%s/Users/player/AppData/Local/Irrational Games/Freedom Force vs the 3rd Reich/Settings/options.dat", drive_c);
+    if (access(ff3r_opts, F_OK)) { w32_file_close_hook = ff3r_first_options; return; }   /* the first start */
+    if (force) ff3r_patch(ff3r_opts);                         /* else the player's own choice from a previous session */
+}
+#else
 static void ff_resolution(const char *overlay, const char *game)
 {
     if (getenv("DS_TEST") && !getenv("DS_RESOLUTION")) return;
@@ -590,6 +632,7 @@ static void ff_resolution(const char *overlay, const char *game)
     [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     if ([d writeToFile:path atomically:YES]) fprintf(stderr, HOST_NAME ": resolution %dx%d (%s)\n", w, h, path.UTF8String);
 }
+#endif   /* FF3R_EDITION */
 #endif
 #ifdef FNV_EDITION
 /* Fallout: New Vegas (as the Linux host does): the first run makes FalloutPrefs.ini from the game's High preset, as its
@@ -684,7 +727,7 @@ static void type_text(NSString *text)
 @end
 
 /* After a crash: say so, and offer the report (not in test mode). */
-static void show_report_alert(NSString *title, NSString *path)
+static void show_report_alert_plain(NSString *title, NSString *path)
 {
     NSAlert *al = [NSAlert new]; al.alertStyle = NSAlertStyleWarning; al.messageText = title;
     al.informativeText = [NSString stringWithFormat:@"A report was saved:\n%@\n\nIt says what the game was doing, so the problem can be found and fixed.", path];
@@ -692,6 +735,10 @@ static void show_report_alert(NSString *title, NSString *path)
     [NSApp activateIgnoringOtherApps:YES];
     if ([al runModal] == NSAlertFirstButtonReturn) [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
 }
+#define CRASHLOG_GAME @DS2_TITLE
+#define CRASHLOG_REPO @"Joshspeakman/freedom-force-mac"
+#define CRASHLOG_OPTIONS @[@"resolution", @"fullscreen", @"notch", @"frameRate", @"vsync"]
+#include "crash_log.m"   /* the crash log (launcher option "Keep a crash log"): show_report_alert */
 static void *game_thread(void *arg)
 {
     (void)arg; char msg[256];
@@ -700,7 +747,7 @@ static void *game_thread(void *arg)
     ds_trace_save(&frame_trace);
     __atomic_store_n(&game_running, 0, __ATOMIC_RELEASE);
     for (int n = 0; n < 200 && !__atomic_load_n(&renderer_finished, __ATOMIC_ACQUIRE); n++) usleep(10000);
-    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : 0;
+    const char *rp = !strncmp(msg, "fault", 5) ? w32_crash_last_path() : crashlog_unreported(msg);
     NSString *path = rp ? @(rp) : nil;
     dispatch_async(dispatch_get_main_queue(), ^{
         capture(0);
@@ -760,6 +807,29 @@ static int bundle_launch(const char *argv0, const char **exe, const char **game,
     return 1;
 }
 
+/* Quick exit from a controller (with Command-Q and the game's own Quit menu): View + Menu held for 1.5 s quits, from
+ * any controller, in any game or menu. DS_QA_QUIT=hold (development) holds it 3 s after start. */
+static void quick_exit_watch(void)
+{
+    static dispatch_source_t t; static double since; static int qa = -1;
+    if (t) return;
+    if (qa < 0) qa = getenv("DS_QA_QUIT") && !strcmp(getenv("DS_QA_QUIT"), "hold");
+    double start = CACurrentMediaTime();
+    t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(t, DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(t, ^{
+        int held = qa && CACurrentMediaTime() - start >= 3;
+        for (GCController *c in GCController.controllers) {
+            GCExtendedGamepad *g = c.extendedGamepad;
+            if (g && g.buttonMenu.pressed && g.buttonOptions.pressed) held = 1;
+        }
+        if (!held) { since = 0; return; }
+        if (!since) since = CACurrentMediaTime();
+        else if (CACurrentMediaTime() - since >= 1.5) { fprintf(stderr, "host: quick exit (View + Menu held)\n"); [NSApp terminate:nil]; }
+    });
+    dispatch_resume(t);
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -794,6 +864,22 @@ int main(int argc, char **argv)
                 [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
                 int lr = ds_launcher_run(game, data);
                 if (!lr) return 0;
+#if defined(FF_EDITION) && !defined(FF3R_EDITION)
+                if (lr == 4) {   /* vs the 3rd Reich, chosen in the launcher: its binary in this app takes over this process
+                                    (the settings are already in the environment; its own launch window is skipped) */
+                    NSDictionary *ff3r_install(void); NSDictionary *r = ff3r_install();
+                    if (!r) return 1;
+                    [NSFileManager.defaultManager createDirectoryAtPath:r[@"data"] withIntermediateDirectories:YES attributes:nil error:nil];
+                    NSString *log = [r[@"data"] stringByAppendingPathComponent:@"FreedomForce3R.log"];
+                    if (getenv("DS_LOG_FILE")) { freopen(log.fileSystemRepresentation, "a", stderr); setenv("DS_LOG_FILE", log.fileSystemRepresentation, 1); }
+                    setenv("DS_NO_LAUNCHER", "1", 1);
+                    const char *bin = [r[@"bin"] fileSystemRepresentation];
+                    char *const av[] = {(char *)bin, "--exe", (char *)[r[@"exe"] fileSystemRepresentation], "--game", (char *)[r[@"game"] fileSystemRepresentation],
+                                        "--data", (char *)[r[@"data"] fileSystemRepresentation], 0};
+                    execv(bin, av);
+                    fprintf(stderr, "Freedom Force: couldn't start %s: %s\n", bin, strerror(errno)); return 1;
+                }
+#endif
 #ifndef FF_EDITION
                 if (lr >= 2) {   /* the Test Lab: its own data folder (<data>/test-lab) with copies of the single-player saves */
                     static char lab[1024]; snprintf(lab, sizeof lab, "%s/test-lab", data);
@@ -832,7 +918,7 @@ int main(int argc, char **argv)
             if (getenv("DS_LAB_TOOLS")) t = @(getenv("DS_LAB_TOOLS"));
             void lab_window_setup(const char *, const char *, const char *); lab_window_setup(data, game, t.stringByStandardizingPath.UTF8String);
         }
-        w32_crash_init(data, DS_BUILD); w32_crash_thread("macOS UI thread");
+        w32_crash_init(data, DS_BUILD); crashlog_init(data); w32_crash_thread("macOS UI thread");
         { void w32_registry_install(const char *); w32_registry_install(data); }   /* values the game's installer would have written */
         NSSetUncaughtExceptionHandler(on_objc_exception);
         test_mode = getenv("DS_TEST") && atoi(getenv("DS_TEST"));
@@ -848,7 +934,12 @@ int main(int argc, char **argv)
             NSString *args = ff_game_arguments(@(getenv("FF_LANGUAGE")), getenv("DS_ARGS") ? @(getenv("DS_ARGS")) : nil);
             setenv("DS_ARGS", args.UTF8String, 1);
         }
+#ifdef FF3R_EDITION
+        ff3r_argv = argv;
+        ff_resolution(drive_c, game);
+#else
         ff_resolution(overlay, game);
+#endif
 #else
         ensure_resolution(drive_c);
 #endif
@@ -856,7 +947,7 @@ int main(int argc, char **argv)
         lab_mode = !test_mode && getenv("DS_TEST_LAB") && !strcmp(getenv("DS_TEST_LAB"), "1");
         if (test_mode) parse_script();
 
-        [NSApplication sharedApplication]; [NSApp setActivationPolicy:test_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular];
+        [NSApplication sharedApplication]; [NSApp setActivationPolicy:test_mode ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular]; quick_exit_watch();
         AppDelegate *del = [AppDelegate new]; NSApp.delegate = del;
         NSMenu *bar = [NSMenu new], *appm = [NSMenu new]; NSMenuItem *it = [NSMenuItem new]; it.submenu = appm; [bar addItem:it];
         [appm addItemWithTitle:@"Quit " DS2_TITLE action:@selector(terminate:) keyEquivalent:@"q"]; NSApp.mainMenu = bar;

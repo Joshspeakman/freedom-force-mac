@@ -1,0 +1,27 @@
+{
+  "name": "Freedom Force",
+  "bundle_id": "io.github.joshspeakman.freedom-force",
+  "release_repo": "Joshspeakman/freedom-force-macos",
+  "binary": "Freedom Force",
+  "icon_label": "FF",
+  "style": "bronze",
+  "title": "FREEDOM FORCE",
+  "local_network": "Freedom Force hosts and joins multiplayer games on your local network.",
+  "launcher": [
+    "host/ff_suite.m"
+  ],
+  "launcher_frameworks": [
+    "AppKit",
+    "GameController",
+    "QuartzCore"
+  ],
+  "resources": [],
+  "games": [
+    {
+      "json": "ff.json"
+    },
+    {
+      "json": "ff3r.json"
+    }
+  ]
+}

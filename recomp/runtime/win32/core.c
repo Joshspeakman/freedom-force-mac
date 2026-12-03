@@ -652,9 +652,13 @@ IMPL(kernel32, GetThreadContext)
 }
 
 /* ---- shell folders ---- */
-IMPL(shfolder, SHGetFolderPathA)
+static uint32_t folder_path(uint32_t csidl, uint32_t create, uint32_t out);
+IMPL(shfolder, SHGetFolderPathA) { RET(folder_path(ARG(1) & 0xff, ARG(1) & 0x8000, ARG(4)), 5); }
+/* (window, path out, CSIDL, create): TRUE when the folder is known (Freedom Force vs the 3rd Reich: its settings) */
+IMPL(shell32, SHGetSpecialFolderPathA) { RET(folder_path(ARG(2) & 0xff, ARG(3) || (ARG(2) & 0x8000), ARG(1)) == 0, 4); }
+static uint32_t folder_path(uint32_t csidl, uint32_t create, uint32_t out)
 {
-    uint32_t csidl = ARG(1) & 0xff, create = ARG(1) & 0x8000, out = ARG(4); const char *p;
+    const char *p;
     switch (csidl) {
     case 0x05: p = "C:\\Users\\player\\Documents"; break;                    /* CSIDL_PERSONAL */
     case 0x1a: p = "C:\\Users\\player\\AppData\\Roaming"; break;           /* CSIDL_APPDATA */
@@ -664,7 +668,7 @@ IMPL(shfolder, SHGetFolderPathA)
     case 0x26: p = "C:\\Program Files"; break;
     case 0x24: p = "C:\\Windows"; break;
     case 0x25: p = "C:\\Windows\\system32"; break;
-    default: fprintf(stderr, "w32: SHGetFolderPathA(csidl %#x) unknown\n", csidl); RET(0x80070057u, 5);
+    default: fprintf(stderr, "w32: SHGetFolderPathA(csidl %#x) unknown\n", csidl); return 0x80070057u;
     }
     strcpy((char *)GP(out), p);
     if (create) {                                            /* create every level below C:\ */
@@ -675,7 +679,7 @@ IMPL(shfolder, SHGetFolderPathA)
             if (n < sizeof part - 1) part[n++] = *s;
         }
     }
-    RET(0, 5);
+    return 0;
 }
 IMPL(kernel32, GetConsoleTitleA) { RET(0, 2); }
 IMPL(kernel32, SetConsoleTitleA) { RET(1, 1); }

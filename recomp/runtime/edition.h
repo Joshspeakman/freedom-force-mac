@@ -17,6 +17,24 @@
 #define DS2_MAT3_FN fnv_no_mat3
 #define DS2_MOOD_READ 0xffffff03u
 #define DS2_SKRIT_MANAGER 0u
+#elif defined(FF3R_EDITION)
+/* Freedom Force vs the 3rd Reich (GOG 1.0, build 22094): ffvt3r.exe, image 0x400000-0x9482a8; Standard.dll, Sound.dll,
+ * python15.dll, the Visual C++ 7.1 runtime, zlib and Miles lifted into the same image set (build_ff3r.sh). It shares
+ * Freedom Force's host and runtime (FF_EDITION is defined too); nothing here depends on fforce.exe's addresses. */
+#define DS2_IMAGE_END 0x00949000u
+#define DS2_TITLE "Freedom Force vs the 3rd Reich"
+#define DS2_DOCUMENTS "Freedom Force vs the 3rd Reich"
+#define DS2_INI "ffvt3r.ini"
+#define GAME_EXE "ffvt3r.exe"
+#define DS2_LIGHT_LOOP 0xffffff00u
+#define DS2_LIGHT_AFTER 0xffffff01u
+#define DS2_LIGHT_ZERO 0u
+#define DS2_LIGHT_ONE 0u
+#define DS2_LIGHT_SCALE 0u
+#define DS2_MAT3 0xffffff02u
+#define DS2_MAT3_FN fnv_no_mat3
+#define DS2_MOOD_READ 0xffffff03u
+#define DS2_SKRIT_MANAGER 0u
 #elif defined(FF_EDITION)
 /* Freedom Force (GOG 1.3, build 19478): fforce.exe at the root of the game folder, image 0x400000-0x748b2e (its
  * SizeOfImage is not page-aligned); Standard.dll, Sound.dll and python15.dll are lifted into the same image set
@@ -77,6 +95,8 @@
 #endif
 #ifdef FNV_EDITION
 #define HOST_NAME "FalloutNVNative"                 /* the app's executable: log lines and reports */
+#elif defined(FF3R_EDITION)
+#define HOST_NAME "FreedomForce3R"                  /* vs the 3rd Reich: its own binary and log in the same app */
 #elif defined(FF_EDITION)
 #define HOST_NAME "FreedomForceNative"
 #else

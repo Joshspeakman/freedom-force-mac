@@ -84,6 +84,7 @@
     "-DRT_TSO"
   ],
   "frameworks": [
+    "GameController",
     "AppKit",
     "Metal",
     "QuartzCore",

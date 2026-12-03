@@ -193,14 +193,48 @@ IMPL(gdi32, GetCharWidthA)
     }
     RET(1, 4);
 }
+/* the pixels text is drawn into, as 0x00RRGGBB rows top-down: a memory bitmap's own, or a DIB section's copied out of
+ * guest memory (32, 24 or 16 bits per pixel, either row order) and written back by target_done */
+static uint32_t *target_px(GObj *bm)
+{
+    if (!bm->dib) return bm->px;
+    if (bm->dib_bpp != 32 && bm->dib_bpp != 24 && bm->dib_bpp != 16) return 0;
+    uint32_t *px = malloc((size_t)bm->bw * (size_t)bm->bh * 4); if (!px) return 0;
+    for (int y = 0; y < bm->bh; y++) {
+        const uint8_t *row = (const uint8_t *)GP(bm->dib + (uint32_t)(bm->dib_topdown ? y : bm->bh - 1 - y) * bm->dib_stride);
+        for (int x = 0; x < bm->bw; x++) {
+            uint32_t v;
+            if (bm->dib_bpp == 32) memcpy(&v, row + 4 * x, 4);
+            else if (bm->dib_bpp == 24) v = row[3 * x] | (uint32_t)row[3 * x + 1] << 8 | (uint32_t)row[3 * x + 2] << 16;
+            else { uint16_t h; memcpy(&h, row + 2 * x, 2); v = (uint32_t)(h & 31) << 3 | (uint32_t)((h >> 5) & 31) << 11 | (uint32_t)((h >> 10) & 31) << 19; }
+            px[(size_t)y * bm->bw + x] = v & 0xffffff;
+        }
+    }
+    return px;
+}
+static void target_done(GObj *bm, uint32_t *px)
+{
+    if (!bm->dib || !px) return;
+    for (int y = 0; y < bm->bh; y++) {
+        uint8_t *row = (uint8_t *)GP(bm->dib + (uint32_t)(bm->dib_topdown ? y : bm->bh - 1 - y) * bm->dib_stride);
+        for (int x = 0; x < bm->bw; x++) {
+            uint32_t v = px[(size_t)y * bm->bw + x];
+            if (bm->dib_bpp == 32) { uint32_t o; memcpy(&o, row + 4 * x, 4); v = (o & 0xff000000u) | v; memcpy(row + 4 * x, &v, 4); }
+            else if (bm->dib_bpp == 24) { row[3 * x] = (uint8_t)v; row[3 * x + 1] = (uint8_t)(v >> 8); row[3 * x + 2] = (uint8_t)(v >> 16); }
+            else { uint16_t h = (uint16_t)(((v >> 3) & 31) | (((v >> 11) & 31) << 5) | (((v >> 19) & 31) << 10)); memcpy(row + 2 * x, &h, 2); }
+        }
+    }
+    free(px);
+}
 /* draw UTF-16 text at (x, y) = top-left of the text cell, in the DC's text colour (and background when OPAQUE) */
 #ifdef __APPLE__
 static void draw_text(GObj *d, int x, int y, const uint16_t *s, int n)
 {
     GObj *bm = G(d->bitmap, G_BITMAP), *f = dc_font(d);
     if (!bm || !f || n <= 0) return;
+    uint32_t *px = target_px(bm); if (!px) return;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef cg = CGBitmapContextCreate(bm->px, (size_t)bm->bw, (size_t)bm->bh, 8, (size_t)bm->bw * 4, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGContextRef cg = CGBitmapContextCreate(px, (size_t)bm->bw, (size_t)bm->bh, 8, (size_t)bm->bw * 4, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
     CGColorSpaceRelease(cs);
     CGContextTranslateCTM(cg, 0, bm->bh); CGContextScaleCTM(cg, 1, -1);                 /* top-down like GDI */
     CGContextSetShouldSmoothFonts(cg, false);
@@ -221,15 +255,17 @@ static void draw_text(GObj *d, int x, int y, const uint16_t *s, int n)
     CGContextSetTextPosition(cg, x, y + f->ascent);
     CTLineDraw(line, cg);
     CFRelease(line); CFRelease(as); CFRelease(attrs); CGColorRelease(col); CFRelease(str); CGContextRelease(cg);
+    target_done(bm, px);
 }
 #else
 static uint32_t rgb_from_colorref(uint32_t c) { return ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255); }
 static void draw_text(GObj *d, int x, int y, const uint16_t *s, int n) {
     GObj *bm = G(d->bitmap, G_BITMAP), *f = dc_font(d); if (!bm || !f || n <= 0) return;
+    uint32_t *px = target_px(bm); if (!px) return;
     double width = 0; for (int i = 0; i < n; ++i) width += advance(f, s[i]);
     uint32_t fg = rgb_from_colorref(d->text_color), bg = rgb_from_colorref(d->bk_color);
     if (d->bk_mode == 2) for (int yy = y; yy < y + f->ascent + f->descent; ++yy)
-        for (int xx = x; xx < x + (int)ceil(width); ++xx) if (xx >= 0 && xx < bm->bw && yy >= 0 && yy < bm->bh) bm->px[yy * bm->bw + xx] = bg;
+        for (int xx = x; xx < x + (int)ceil(width); ++xx) if (xx >= 0 && xx < bm->bw && yy >= 0 && yy < bm->bh) px[yy * bm->bw + xx] = bg;
     double pen = x;
     for (int i = 0; i < n; ++i) {
         if (FT_Load_Char(f->font, s[i], FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL)) continue;
@@ -239,18 +275,27 @@ static void draw_text(GObj *d, int x, int y, const uint16_t *s, int n) {
             if (xx < 0 || xx >= bm->bw || yy < 0 || yy >= bm->bh) continue;
             const unsigned char *src = b->buffer + (b->pitch >= 0 ? row : b->rows - 1 - row) * abs(b->pitch);
             unsigned a = b->pixel_mode == FT_PIXEL_MODE_MONO ? ((src[col / 8] >> (7 - col % 8)) & 1) * 255 : src[col];
-            uint32_t old = bm->px[yy * bm->bw + xx], color = 0;
+            uint32_t old = px[yy * bm->bw + xx], color = 0;
             for (int shift = 0; shift <= 16; shift += 8) color |= ((((fg >> shift) & 255) * a + ((old >> shift) & 255) * (255 - a) + 127) / 255) << shift;
-            bm->px[yy * bm->bw + xx] = color;
+            px[yy * bm->bw + xx] = color;
         }
         pen += g->advance.x / 64.0;
     }
+    target_done(bm, px);
 }
 #endif
+static int ext_text_out(GObj *d, int x, int y, uint32_t options, uint32_t rect, const uint16_t *s, int n, uint32_t dx);
 IMPL(gdi32, ExtTextOutA)
 {
-    GObj *d = dc_of(ARG(0)); uint32_t s = ARG(5); int n = (int)ARG(6);
-    if (d && s && n > 0) { uint16_t w[1024]; if (n > 1024) n = 1024; w32_mb_to_wide(1252, (const uint8_t *)GP(s), n, w, n); draw_text(d, (int)ARG(1), (int)ARG(2), w, n); }
+    GObj *d = dc_of(ARG(0)); uint32_t s = ARG(5); int n = (int)ARG(6); if (n > 1024) n = 1024;
+    if (!d) RET(0, 8);
+    uint16_t w[1024];
+    if (s && n > 0) {
+        if (ARG(3) & 0x10) for (int k = 0; k < n; k++) w[k] = rt_r8(G_MEM, s + (uint32_t)k);   /* ETO_GLYPH_INDEX: bytes are indices */
+        else w32_mb_to_wide(1252, (const uint8_t *)GP(s), n, w, n);
+    }
+    if (ARG(3) || ARG(7)) RET((uint32_t)ext_text_out(d, (int)ARG(1), (int)ARG(2), ARG(3), ARG(4), s ? w : 0, n, ARG(7)), 8);
+    if (s && n > 0) draw_text(d, (int)ARG(1), (int)ARG(2), w, n);
     RET(1, 8);
 }
 IMPL(gdi32, TextOutW)
@@ -324,4 +369,375 @@ IMPL(gdi32, GetDIBits)
         }
     }
     RET(lines, 7);
+}
+
+/* AddFontResourceA(file): a font the game ships (Freedom Force vs the 3rd Reich's), made available to CreateFont for
+ * this process (Core Text on the Mac); the count of fonts added, 0 if the file can't be read */
+IMPL(gdi32, AddFontResourceA)
+{
+    char host[2048]; if (!ARG(0) || w32_host_path(GS(ARG(0)), host, sizeof host, 0)) RET(0, 1);
+#ifdef __APPLE__
+    CFURLRef u = CFURLCreateFromFileSystemRepresentation(0, (const UInt8 *)host, (CFIndex)strlen(host), false);
+    if (!u) RET(0, 1);
+    CFErrorRef err = 0; bool ok = CTFontManagerRegisterFontsForURL(u, kCTFontManagerScopeProcess, &err);
+    if (!ok && err) { CFIndex code = CFErrorGetCode(err); CFRelease(err); if (code == kCTFontManagerErrorAlreadyRegistered) ok = true; }
+    CFRelease(u);
+    if (getenv("W32_FONTLOG")) fprintf(stderr, "gdi: AddFontResourceA(%s) -> %d\n", host, ok);
+    RET(ok ? 1 : 0, 1);
+#else
+    FcConfigAppFontAddFile(FcConfigGetCurrent(), (const FcChar8 *)host); RET(1, 1);
+#endif
+}
+IMPL(gdi32, RemoveFontResourceA) { RET(1, 1); }
+
+/* ---- the wide and remaining text calls (Freedom Force vs the 3rd Reich, Python's console module) ---- */
+IMPL(gdi32, CreateFontIndirectW)
+{
+    uint32_t lf = ARG(0); char face[33]; int k = 0;
+    for (; k < 32; k++) { uint16_t ch = rt_r16(G_MEM, lf + 28 + 2 * (uint32_t)k); if (!ch) break; face[k] = ch < 128 ? (char)ch : '?'; }
+    face[k] = 0;
+    RET(make_font((int)rt_r32(G_MEM, lf), (int)rt_r32(G_MEM, lf + 16), rt_r8(G_MEM, lf + 20), face), 1);
+}
+IMPL(gdi32, GetTextMetricsW)                               /* TEXTMETRICW: the same eleven values, then WCHARs for the characters */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t t = ARG(1); if (!f) RET(0, 2);
+    memset(GP(t), 0, 60);
+    uint32_t v[11] = {(uint32_t)(f->ascent + f->descent), (uint32_t)f->ascent, (uint32_t)f->descent, (uint32_t)f->internal_leading, 0,
+                      (uint32_t)f->avg_w, (uint32_t)f->max_w, (uint32_t)f->weight, 0, 96, 96};
+    memcpy(GP(t), v, sizeof v);
+    rt_w16(G_MEM, t + 44, 32); rt_w16(G_MEM, t + 46, 0xfffd); rt_w16(G_MEM, t + 48, '?'); rt_w16(G_MEM, t + 50, ' ');
+    rt_w8(G_MEM, t + 52, (uint8_t)f->italic); rt_w8(G_MEM, t + 55, 0x06);
+    RET(1, 2);
+}
+static int ext_text_out(GObj *d, int x, int y, uint32_t options, uint32_t rect, const uint16_t *s, int n, uint32_t dx);
+IMPL(gdi32, ExtTextOutW)                                   /* (dc, x, y, options, RECT *, string, count, int *dx) */
+{
+    GObj *d = dc_of(ARG(0)); int n = (int)ARG(6); if (n > 1024) n = 1024;
+    if (!d) RET(0, 8);
+    if (ARG(3) || ARG(7)) RET((uint32_t)ext_text_out(d, (int)ARG(1), (int)ARG(2), ARG(3), ARG(4), ARG(5) ? GW(ARG(5)) : 0, n, ARG(7)), 8);
+    if (ARG(5) && n > 0) draw_text(d, (int)ARG(1), (int)ARG(2), GW(ARG(5)), n);
+    RET(1, 8);
+}
+static void text_extent(GObj *f, const uint16_t *s, int n, uint32_t out)
+{
+    double w = 0; for (int k = 0; k < n; k++) w += advance(f, s[k]);
+    rt_w32(G_MEM, out, (uint32_t)lround(w)); rt_w32(G_MEM, out + 4, (uint32_t)(f->ascent + f->descent));
+}
+IMPL(gdi32, GetTextExtentPoint32A)                         /* (dc, string, count, SIZE *) */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); int n = (int)ARG(2); if (!f || n < 0) RET(0, 4);
+    uint16_t w[1024]; if (n > 1024) n = 1024; w32_mb_to_wide(1252, (const uint8_t *)GP(ARG(1)), n, w, n);
+    text_extent(f, w, n, ARG(3)); RET(1, 4);
+}
+IMPL(gdi32, GetObjectW) { void imp_gdi32_GetObjectA(Ctx *); imp_gdi32_GetObjectA(c); }   /* (bitmaps: the same structures) */
+IMPL(gdi32, SetMapMode) { RET(1, 2); }                     /* MM_TEXT before and after: the games draw in pixels */
+IMPL(gdi32, SetTextAlign) { RET(0, 2); }                   /* TA_TOP | TA_LEFT */
+IMPL(gdi32, MoveToEx) { if (ARG(3)) { rt_w32(G_MEM, ARG(3), 0); rt_w32(G_MEM, ARG(3) + 4, 0); } RET(1, 4); }
+IMPL(gdi32, GetFontLanguageInfo) { RET(0, 1); }            /* no special placement: callers draw the plain string */
+
+/* ---- glyph-level calls: D3DX's ID3DXFont (Freedom Force vs the 3rd Reich) looks up GetCharABCWidthsI and builds its
+ * glyph textures from glyph indices, ABC widths and GetGlyphOutline's grey bitmaps ---- */
+/* a glyph's black box in pixels: left edge (x0), top above the baseline (y1), width and height; its advance */
+typedef struct GlyphBox { int x0, y1, w, h; double adv; } GlyphBox;
+#ifdef __APPLE__
+static uint16_t glyph_of(GObj *f, uint16_t ch) { UniChar u = ch; CGGlyph g = 0; return CTFontGetGlyphsForCharacters(f->font, &u, &g, 1) ? g : 0; }
+static int glyph_exists(GObj *f, uint16_t ch) { UniChar u = ch; CGGlyph g = 0; return CTFontGetGlyphsForCharacters(f->font, &u, &g, 1) && g; }
+static GlyphBox glyph_box(GObj *f, uint16_t g)
+{
+    CGGlyph gl = g; CGRect r = CTFontGetBoundingRectsForGlyphs(f->font, kCTFontOrientationHorizontal, &gl, 0, 1);
+    CGSize a = {0, 0}; CTFontGetAdvancesForGlyphs(f->font, kCTFontOrientationHorizontal, &gl, &a, 1);
+    GlyphBox b = {0, 0, 0, 0, a.width};
+    if (r.size.width > 0 && r.size.height > 0) {
+        int x0 = (int)floor(r.origin.x), x1 = (int)ceil(r.origin.x + r.size.width);
+        int y0 = (int)floor(r.origin.y), y1 = (int)ceil(r.origin.y + r.size.height);
+        b.x0 = x0; b.y1 = y1; b.w = x1 - x0; b.h = y1 - y0;
+    }
+    return b;
+}
+/* the glyph's coverage, 0..255, rows top-down (stride bytes apart) */
+static void glyph_coverage(GObj *f, uint16_t g, const GlyphBox *b, uint8_t *out, int stride)
+{
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
+    CGContextRef cg = CGBitmapContextCreate(out, (size_t)b->w, (size_t)b->h, 8, (size_t)stride, cs, kCGImageAlphaNone);
+    CGColorSpaceRelease(cs);
+    if (!cg) return;
+    CGContextSetGrayFillColor(cg, 1, 1);
+    CGContextSetShouldAntialias(cg, true); CGContextSetShouldSmoothFonts(cg, false);
+    CGGlyph gl = g; CGPoint at = CGPointMake(-b->x0, -(b->y1 - b->h));       /* the baseline in the bitmap */
+    CTFontDrawGlyphs(f->font, &gl, &at, 1, cg);
+    CGContextRelease(cg);
+}
+#else
+static uint16_t glyph_of(GObj *f, uint16_t ch) { return (uint16_t)FT_Get_Char_Index(f->font, ch); }
+static int glyph_exists(GObj *f, uint16_t ch) { return FT_Get_Char_Index(f->font, ch) != 0; }
+static GlyphBox glyph_box(GObj *f, uint16_t g)
+{
+    GlyphBox b = {0, 0, 0, 0, 0};
+    if (FT_Load_Glyph(f->font, g, FT_LOAD_RENDER)) return b;
+    FT_GlyphSlot s = f->font->glyph;
+    b.adv = s->advance.x / 64.0; b.x0 = s->bitmap_left; b.y1 = s->bitmap_top; b.w = (int)s->bitmap.width; b.h = (int)s->bitmap.rows;
+    return b;
+}
+static void glyph_coverage(GObj *f, uint16_t g, const GlyphBox *b, uint8_t *out, int stride)
+{
+    if (FT_Load_Glyph(f->font, g, FT_LOAD_RENDER)) return;
+    FT_Bitmap *bm = &f->font->glyph->bitmap;
+    for (int y = 0; y < b->h && y < (int)bm->rows; y++)
+        for (int x = 0; x < b->w && x < (int)bm->width; x++) {
+            const unsigned char *src = bm->buffer + (bm->pitch >= 0 ? y : (int)bm->rows - 1 - y) * abs(bm->pitch);
+            out[y * stride + x] = bm->pixel_mode == FT_PIXEL_MODE_MONO ? ((src[x / 8] >> (7 - x % 8)) & 1) * 255 : src[x];
+        }
+}
+#endif
+static uint16_t char_of_a(uint32_t ch) { uint16_t w = 0; uint8_t b = (uint8_t)ch; w32_mb_to_wide(1252, &b, 1, &w, 1); return w; }
+static void put_abc(uint32_t out, GObj *f, uint16_t g)            /* ABC: int abcA, UINT abcB, int abcC */
+{
+    GlyphBox b = glyph_box(f, g); int adv = (int)lround(b.adv);
+    int A = b.w ? b.x0 : 0, B = b.w;
+    rt_w32(G_MEM, out, (uint32_t)A); rt_w32(G_MEM, out + 4, (uint32_t)B); rt_w32(G_MEM, out + 8, (uint32_t)(adv - A - B));
+}
+IMPL(gdi32, GetCharABCWidthsW)                                     /* (dc, first, last, ABC *) */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t first = ARG(1), last = ARG(2), out = ARG(3);
+    if (!f || !out || last < first) RET(0, 4);
+    for (uint32_t ch = first; ch <= last; ch++) put_abc(out + 12 * (ch - first), f, glyph_of(f, (uint16_t)ch));
+    RET(1, 4);
+}
+IMPL(gdi32, GetCharABCWidthsA)
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t first = ARG(1), last = ARG(2), out = ARG(3);
+    if (!f || !out || last < first) RET(0, 4);
+    for (uint32_t ch = first; ch <= last; ch++) put_abc(out + 12 * (ch - first), f, glyph_of(f, char_of_a(ch)));
+    RET(1, 4);
+}
+IMPL(gdi32, GetCharABCWidthsI)                                     /* (dc, first index, count, indices or NULL, ABC *) */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t first = ARG(1), n = ARG(2), gi = ARG(3), out = ARG(4);
+    if (!f || !out) RET(0, 5);
+    for (uint32_t k = 0; k < n; k++) put_abc(out + 12 * k, f, gi ? rt_r16(G_MEM, gi + 2 * k) : (uint16_t)(first + k));
+    RET(1, 5);
+}
+static uint32_t glyph_indices(GObj *f, const uint16_t *s, uint32_t n, uint32_t out, uint32_t flags)
+{
+    for (uint32_t k = 0; k < n; k++) {
+        uint16_t g = glyph_exists(f, s[k]) ? glyph_of(f, s[k]) : (flags & 1) ? 0xffff : 0;   /* GGI_MARK_NONEXISTING_GLYPHS */
+        rt_w16(G_MEM, out + 2 * k, g);
+    }
+    return n;
+}
+IMPL(gdi32, GetGlyphIndicesW)                                      /* (dc, string, count, WORD *, flags) */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t n = ARG(2);
+    if (!f || !ARG(1) || !ARG(3)) RET(0xffffffffu, 5);
+    RET(glyph_indices(f, GW(ARG(1)), n, ARG(3), ARG(4)), 5);
+}
+IMPL(gdi32, GetGlyphIndicesA)
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t n = ARG(2);
+    if (!f || !ARG(1) || !ARG(3)) RET(0xffffffffu, 5);
+    uint16_t w[1024]; if (n > 1024) n = 1024;
+    w32_mb_to_wide(1252, (const uint8_t *)GP(ARG(1)), (int)n, w, (int)n);
+    RET(glyph_indices(f, w, n, ARG(3), ARG(4)), 5);
+}
+/* GetGlyphOutline: GGO_METRICS, GGO_BITMAP (1 bit per pixel) and GGO_GRAY2/4/8_BITMAP (0..4/16/64), rows padded to 4
+ * bytes, top row first; GGO_GLYPH_INDEX takes a glyph index. GGO_NATIVE and GGO_BEZIER (outlines) are not offered. */
+static uint32_t glyph_outline(GObj *f, uint16_t g, uint32_t fmt, uint32_t gm, uint32_t size, uint32_t buf)
+{
+    uint32_t kind = fmt & ~0x80u;
+    if (kind != 0 && kind != 1 && (kind < 4 || kind > 6)) return 0xffffffffu;      /* GDI_ERROR */
+    GlyphBox b = glyph_box(f, g);
+    if (gm) {                                                          /* GLYPHMETRICS */
+        rt_w32(G_MEM, gm, b.w ? (uint32_t)b.w : 1); rt_w32(G_MEM, gm + 4, b.h ? (uint32_t)b.h : 1);
+        rt_w32(G_MEM, gm + 8, (uint32_t)b.x0); rt_w32(G_MEM, gm + 12, (uint32_t)b.y1);
+        rt_w16(G_MEM, gm + 16, (uint16_t)lround(b.adv)); rt_w16(G_MEM, gm + 18, 0);
+    }
+    if (kind == 0) return 0;
+    if (!b.w || !b.h) return 0;                                        /* (a space: no bits) */
+    uint32_t stride = kind == 1 ? ((uint32_t)b.w + 31) / 32 * 4 : ((uint32_t)b.w + 3) & ~3u, need = stride * (uint32_t)b.h;
+    if (!buf || !size) return need;
+    if (size < need) return 0xffffffffu;
+    int cstride = (b.w + 3) & ~3; uint8_t *cov = calloc((size_t)cstride * (size_t)b.h, 1);
+    if (!cov) return 0xffffffffu;
+    glyph_coverage(f, g, &b, cov, cstride);
+    uint8_t *dst = (uint8_t *)GP(buf); memset(dst, 0, need);
+    int levels = kind == 4 ? 4 : kind == 5 ? 16 : 64;
+    for (int y = 0; y < b.h; y++)
+        for (int x = 0; x < b.w; x++) {
+            unsigned c = cov[y * cstride + x];
+            if (kind == 1) { if (c >= 128) dst[y * stride + x / 8] |= (uint8_t)(0x80 >> (x % 8)); }
+            else dst[y * stride + x] = (uint8_t)((c * (unsigned)levels + 127) / 255);
+        }
+    free(cov);
+    return need;
+}
+IMPL(gdi32, GetGlyphOutlineW)                                      /* (dc, char, format, GLYPHMETRICS *, size, buffer, MAT2 *) */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); if (!f) RET(0xffffffffu, 7);
+    uint16_t g = (ARG(2) & 0x80) ? (uint16_t)ARG(1) : glyph_of(f, (uint16_t)ARG(1));
+    RET(glyph_outline(f, g, ARG(2), ARG(3), ARG(4), ARG(5)), 7);
+}
+IMPL(gdi32, GetGlyphOutlineA)
+{
+    GObj *f = dc_font(dc_of(ARG(0))); if (!f) RET(0xffffffffu, 7);
+    uint16_t g = (ARG(2) & 0x80) ? (uint16_t)ARG(1) : glyph_of(f, char_of_a(ARG(1)));
+    RET(glyph_outline(f, g, ARG(2), ARG(3), ARG(4), ARG(5)), 7);
+}
+IMPL(gdi32, GetCharWidth32A) { void imp_gdi32_GetCharWidthA(Ctx *); imp_gdi32_GetCharWidthA(c); }
+IMPL(gdi32, GetCharWidthW)                                         /* (dc, first, last, int *) */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t first = ARG(1), last = ARG(2), out = ARG(3);
+    if (!f || !out || last < first) RET(0, 4);
+    for (uint32_t ch = first; ch <= last; ch++) rt_w32(G_MEM, out + 4 * (ch - first), (uint32_t)lround(advance(f, (uint16_t)ch)));
+    RET(1, 4);
+}
+IMPL(gdi32, GetCharWidth32W) { void imp_gdi32_GetCharWidthW(Ctx *); imp_gdi32_GetCharWidthW(c); }
+IMPL(gdi32, GetCharWidthI)                                         /* (dc, first index, count, indices or NULL, int *) */
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t first = ARG(1), n = ARG(2), gi = ARG(3), out = ARG(4);
+    if (!f || !out) RET(0, 5);
+    for (uint32_t k = 0; k < n; k++) {
+        GlyphBox b = glyph_box(f, gi ? rt_r16(G_MEM, gi + 2 * k) : (uint16_t)(first + k));
+        rt_w32(G_MEM, out + 4 * k, (uint32_t)lround(b.adv));
+    }
+    RET(1, 5);
+}
+/* GetFontUnicodeRanges(dc, GLYPHSET *): {cbThis, flAccel, cGlyphsSupported, cRanges, {WCHAR low; USHORT count}[]}; with
+ * no buffer, the size it needs. The ranges of the Basic Multilingual Plane the font has glyphs for. */
+IMPL(gdi32, GetFontUnicodeRanges)
+{
+    GObj *f = dc_font(dc_of(ARG(0))); uint32_t out = ARG(1); if (!f) RET(0, 2);
+    static uint8_t has[0x10000];
+#ifdef __APPLE__
+    static UniChar all[0x10000]; static CGGlyph gl[0x10000];
+    for (int k = 0; k < 0x10000; k++) all[k] = (k >= 0xd800 && k < 0xe000) ? 0 : (UniChar)k;
+    memset(gl, 0, sizeof gl); CTFontGetGlyphsForCharacters(f->font, all, gl, 0x10000);
+    for (int k = 0; k < 0x10000; k++) has[k] = k >= 0x20 && !(k >= 0xd800 && k < 0xe000) && gl[k] != 0;
+#else
+    for (int k = 0; k < 0x10000; k++) has[k] = k >= 0x20 && !(k >= 0xd800 && k < 0xe000) && FT_Get_Char_Index(f->font, (FT_ULong)k) != 0;
+#endif
+    uint32_t nr = 0, total = 0;
+    for (int k = 0; k < 0x10000;) {
+        if (!has[k]) { k++; continue; }
+        int e = k; while (e < 0x10000 && has[e] && e - k < 0xffff) e++;
+        if (out) { rt_w16(G_MEM, out + 16 + 4 * nr, (uint16_t)k); rt_w16(G_MEM, out + 18 + 4 * nr, (uint16_t)(e - k)); }
+        nr++; total += (uint32_t)(e - k); k = e;
+    }
+    uint32_t size = 16 + 4 * nr;
+    if (out) { rt_w32(G_MEM, out, size); rt_w32(G_MEM, out + 4, 0); rt_w32(G_MEM, out + 8, total); rt_w32(G_MEM, out + 12, nr); }
+    RET(size, 2);
+}
+
+/* glyphs at given pen positions (x of each glyph's origin, baseline y), in the DC's text colour */
+#ifdef __APPLE__
+static void draw_glyphs(GObj *d, GObj *f, uint32_t *px, int w, int h, const uint16_t *gl, const double *pos, int n, double base)
+{
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef cg = CGBitmapContextCreate(px, (size_t)w, (size_t)h, 8, (size_t)w * 4, cs, kCGImageAlphaNoneSkipFirst | kCGBitmapByteOrder32Little);
+    CGColorSpaceRelease(cs);
+    if (!cg) return;
+    CGContextTranslateCTM(cg, 0, h); CGContextScaleCTM(cg, 1, -1);
+    CGContextSetShouldSmoothFonts(cg, false);
+    uint32_t tc = d->text_color;
+    CGContextSetRGBFillColor(cg, (tc & 0xff) / 255.0, ((tc >> 8) & 0xff) / 255.0, ((tc >> 16) & 0xff) / 255.0, 1);
+    CGContextSetTextMatrix(cg, CGAffineTransformMakeScale(1, -1));
+    CGGlyph g[1024]; CGPoint p[1024];
+    for (int k = 0; k < n; k++) { g[k] = gl[k]; p[k] = CGPointMake(pos[k], -base); }   /* (text space: the text matrix flips y back) */
+    CTFontDrawGlyphs(f->font, g, p, (size_t)n, cg);
+    CGContextRelease(cg);
+}
+#else
+static void draw_glyphs(GObj *d, GObj *f, uint32_t *px, int w, int h, const uint16_t *gl, const double *pos, int n, double base)
+{
+    uint32_t tc = d->text_color, fg = ((tc & 255) << 16) | (tc & 0xff00) | ((tc >> 16) & 255);
+    for (int i = 0; i < n; i++) {
+        if (FT_Load_Glyph(f->font, gl[i], FT_LOAD_RENDER)) continue;
+        FT_GlyphSlot g = f->font->glyph; FT_Bitmap *b = &g->bitmap;
+        for (unsigned row = 0; row < b->rows; row++) for (unsigned col = 0; col < b->width; col++) {
+            int xx = (int)lround(pos[i]) + g->bitmap_left + (int)col, yy = (int)lround(base) - g->bitmap_top + (int)row;
+            if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue;
+            const unsigned char *src = b->buffer + (b->pitch >= 0 ? row : b->rows - 1 - row) * abs(b->pitch);
+            unsigned a = b->pixel_mode == FT_PIXEL_MODE_MONO ? ((src[col / 8] >> (7 - col % 8)) & 1) * 255 : src[col];
+            uint32_t old = px[yy * w + xx], color = 0;
+            for (int shift = 0; shift <= 16; shift += 8) color |= ((((fg >> shift) & 255) * a + ((old >> shift) & 255) * (255 - a) + 127) / 255) << shift;
+            px[yy * w + xx] = color;
+        }
+    }
+}
+#endif
+/* ExtTextOut with options: ETO_OPAQUE (2) fills the rectangle with the background colour, ETO_GLYPH_INDEX (0x10) takes
+ * glyph indices, dx gives each character's advance. (ETO_CLIPPED is not applied: text stays inside the bitmap.) */
+static int ext_text_out(GObj *d, int x, int y, uint32_t options, uint32_t rect, const uint16_t *s, int n, uint32_t dx)
+{
+    GObj *bm = G(d->bitmap, G_BITMAP), *f = dc_font(d);
+    if (!bm || !f) return 1;
+    uint32_t *px = target_px(bm); if (!px) return 1;
+    if ((options & 2) && rect) {                                    /* ETO_OPAQUE */
+        int l = (int)rt_r32(G_MEM, rect), t = (int)rt_r32(G_MEM, rect + 4), r = (int)rt_r32(G_MEM, rect + 8), b = (int)rt_r32(G_MEM, rect + 12);
+        uint32_t bc = d->bk_color, v = ((bc & 255) << 16) | (bc & 0xff00) | ((bc >> 16) & 255);
+        for (int yy = t < 0 ? 0 : t; yy < b && yy < bm->bh; yy++) for (int xx = l < 0 ? 0 : l; xx < r && xx < bm->bw; xx++) px[(size_t)yy * bm->bw + xx] = v;
+    }
+    if (s && n > 0) {
+        uint16_t gl[1024]; double pos[1024], pen = x;
+        for (int k = 0; k < n; k++) {
+            gl[k] = (options & 0x10) ? s[k] : glyph_of(f, s[k]);
+            pos[k] = pen;
+            pen += dx ? (double)(int32_t)rt_r32(G_MEM, dx + 4 * (uint32_t)k) : glyph_box(f, gl[k]).adv;
+        }
+        if (d->bk_mode == 2 || ((options & 2) && !rect)) {          /* OPAQUE: the background behind the text cell */
+            uint32_t bc = d->bk_color, v = ((bc & 255) << 16) | (bc & 0xff00) | ((bc >> 16) & 255);
+            for (int yy = y < 0 ? 0 : y; yy < y + f->ascent + f->descent && yy < bm->bh; yy++)
+                for (int xx = x < 0 ? 0 : x; xx < (int)ceil(pen) && xx < bm->bw; xx++) px[(size_t)yy * bm->bw + xx] = v;
+        }
+        draw_glyphs(d, f, px, bm->bw, bm->bh, gl, pos, n, y + f->ascent);
+        if (getenv("W32_FONTLOG")) {
+            int lit = 0; for (int k = 0; k < bm->bw * bm->bh; k++) lit += (px[k] & 0xffffff) != 0;
+            char real[128] = "?";
+#ifdef __APPLE__
+            CFStringRef nm = CTFontCopyFullName(f->font); if (nm) { CFStringGetCString(nm, real, sizeof real, kCFStringEncodingUTF8); CFRelease(nm); }
+#endif
+            fprintf(stderr, "gdi: ExtTextOut %d glyph(s) [%u] at %d,%d options %x into %dx%d %s (%u bpp, %s): %d pixels lit; colour %06x bk %06x mode %d; face '%s' -> '%s' height %d\n",
+                    n, gl[0], x, y, options, bm->bw, bm->bh, bm->dib ? "DIB" : "bitmap", bm->dib_bpp, bm->dib_topdown ? "top-down" : "bottom-up", lit, d->text_color, d->bk_color, d->bk_mode, f->face, real, f->height);
+        }
+    }
+    target_done(bm, px);
+    return 1;
+}
+/* GetCharacterPlacement(dc, string, count, max extent, GCP_RESULTS *, flags): left-to-right text with no shaping:
+ * each character's glyph, advance and caret position. Returns the extent (width | height << 16). GCP_RESULTS:
+ * {lStructSize, lpOutString, lpOrder, lpDx, lpCaretPos, lpClass, lpGlyphs, nGlyphs, nMaxFit} */
+static uint32_t char_placement(GObj *f, const uint16_t *s, int n, int max_extent, uint32_t r, uint32_t flags, int wide, uint32_t src)
+{
+    int cap = n;
+    if (r) { int g = (int)rt_r32(G_MEM, r + 28); if (g > 0 && g < cap) cap = g; }
+    double pen = 0; int fit = 0;
+    for (int k = 0; k < n; k++) {
+        uint16_t g = glyph_of(f, s[k]); int adv = (int)lround(glyph_box(f, g).adv);
+        if (r && k < cap) {
+            uint32_t o;
+            if ((o = rt_r32(G_MEM, r + 4))) { if (wide) rt_w16(G_MEM, o + 2 * (uint32_t)k, s[k]); else rt_w8(G_MEM, o + (uint32_t)k, rt_r8(G_MEM, src + (uint32_t)k)); }
+            if ((o = rt_r32(G_MEM, r + 8))) rt_w32(G_MEM, o + 4 * (uint32_t)k, (uint32_t)k);
+            if ((o = rt_r32(G_MEM, r + 12))) rt_w32(G_MEM, o + 4 * (uint32_t)k, (uint32_t)adv);
+            if ((o = rt_r32(G_MEM, r + 16))) rt_w32(G_MEM, o + 4 * (uint32_t)k, (uint32_t)lround(pen));
+            if ((o = rt_r32(G_MEM, r + 20))) rt_w8(G_MEM, o + (uint32_t)k, 1);          /* GCPCLASS_LATIN */
+            if ((o = rt_r32(G_MEM, r + 24))) rt_w16(G_MEM, o + 2 * (uint32_t)k, g);
+        }
+        pen += adv;
+        if (!(flags & 0x100000) || max_extent < 0 || pen <= max_extent) fit = k + 1;   /* GCP_MAXEXTENT */
+    }
+    if (r) { rt_w32(G_MEM, r + 28, (uint32_t)(cap < n ? cap : n)); rt_w32(G_MEM, r + 32, (uint32_t)fit); }
+    uint32_t w = (uint32_t)lround(pen), h = (uint32_t)(f->ascent + f->descent);
+    return (w & 0xffff) | (h << 16);
+}
+IMPL(gdi32, GetCharacterPlacementW)
+{
+    GObj *f = dc_font(dc_of(ARG(0))); int n = (int)ARG(2); if (!f || n < 0) RET(0, 6);
+    if (n > 1024) n = 1024;
+    RET(char_placement(f, ARG(1) ? GW(ARG(1)) : (const uint16_t *)"", ARG(1) ? n : 0, (int)ARG(3), ARG(4), ARG(5), 1, 0), 6);
+}
+IMPL(gdi32, GetCharacterPlacementA)
+{
+    GObj *f = dc_font(dc_of(ARG(0))); int n = (int)ARG(2); if (!f || n < 0) RET(0, 6);
+    if (n > 1024) n = 1024;
+    uint16_t w[1024]; if (ARG(1) && n) w32_mb_to_wide(1252, (const uint8_t *)GP(ARG(1)), n, w, n);
+    RET(char_placement(f, w, ARG(1) ? n : 0, (int)ARG(3), ARG(4), ARG(5), 0, ARG(1)), 6);
 }
