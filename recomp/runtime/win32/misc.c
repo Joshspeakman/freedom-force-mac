@@ -117,3 +117,21 @@ IMPL(user32, wsprintfA)
     memcpy(GP(ARG(0)), buf, n + 1);
     RETC(n);
 }
+
+/* ---- what Python 1.5's modules and the Visual C++ 7.1 runtime import (Freedom Force vs the 3rd Reich): rarely called ---- */
+IMPL(kernel32, Beep) { RET(1, 2); }
+IMPL(kernel32, GetLogicalDrives) { RET(4, 0); }                                       /* C: only */
+IMPL(kernel32, HeapCompact) { RET(0x100000, 2); }
+IMPL(kernel32, HeapValidate) { RET(1, 3); }
+IMPL(kernel32, HeapWalk) { w32_set_last_error(c, 259); RET(0, 2); }                    /* ERROR_NO_MORE_ITEMS */
+IMPL(kernel32, LocalFileTimeToFileTime) { rt_w64(G_MEM, ARG(1), rt_r64(G_MEM, ARG(0))); RET(1, 2); }
+IMPL(kernel32, LockFile) { RET(1, 5); }
+IMPL(kernel32, UnlockFile) { RET(1, 5); }
+IMPL(kernel32, SetCurrentDirectoryA) { RET(1, 1); }
+IMPL(kernel32, SetCurrentDirectoryW) { RET(1, 1); }
+IMPL(kernel32, SetLocalTime) { RET(0, 1); }
+IMPL(kernel32, GetNumberOfConsoleInputEvents) { if (ARG(1)) rt_w32(G_MEM, ARG(1), 0); RET(1, 2); }
+IMPL(kernel32, PeekConsoleInputA) { if (ARG(3)) rt_w32(G_MEM, ARG(3), 0); RET(1, 4); }
+IMPL(kernel32, ReadConsoleA) { if (ARG(3)) rt_w32(G_MEM, ARG(3), 0); RET(0, 5); }
+IMPL(kernel32, ReadConsoleInputA) { if (ARG(3)) rt_w32(G_MEM, ARG(3), 0); RET(0, 4); }
+IMPL(oleaut32, ord8) { if (ARG(0)) memset(GP(ARG(0)), 0, 16); RET(0, 1); }           /* VariantInit */

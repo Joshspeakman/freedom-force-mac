@@ -328,9 +328,10 @@ IMPL(kernel32, CreateFileA)
 typedef struct Mapping Mapping;
 static int mapping_named(const Mapping *m);
 void w32_mapping_free(void *p);
+void (*w32_file_close_hook)(const char *host_path);   /* the host's: told each file closed (Freedom Force vs the 3rd Reich's first options.dat) */
 void w32_file_closed(HObj *o)
 {
-    if (o->type == H_FILE) { File *f = o->p; close(f->fd); free(f); }
+    if (o->type == H_FILE) { File *f = o->p; if (w32_file_close_hook) w32_file_close_hook(f->path); close(f->fd); free(f); }
     else if (o->type == H_MAPPING && !mapping_named(o->p)) w32_mapping_free(o->p);   /* views stay valid (mmap keeps the file) */
 }
 IMPL(kernel32, ReadFile)

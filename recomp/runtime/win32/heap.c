@@ -150,6 +150,8 @@ int heap_free(uint32_t handle, uint32_t p)
     Heap *h = H(handle);
     if (!p) return 1;
     if (!h || !valid(h, p)) return 0;
+    static int noreuse = -1; if (noreuse < 0) noreuse = getenv("W32_HEAP_NOREUSE") != 0;   /* (debugging: freed memory is never reused) */
+    if (noreuse) return 1;
     pthread_mutex_lock(&h->lock); free_locked(h, p - HDR); pthread_mutex_unlock(&h->lock);
     return 1;
 }

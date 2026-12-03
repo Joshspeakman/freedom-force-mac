@@ -170,6 +170,19 @@ static void on_fault(int sig, siginfo_t *si, void *uc)
             Dl_info di = {0}; void *pc = host_pc;
             fprintf(stderr, "recomp: fault %s %08x in %s+%#lx host pc %p (thread %x)\n", write ? "write" : "read", ga,
                     dladdr(pc, &di) && di.dli_sname ? di.dli_sname : "?", dladdr(pc, &di) ? (long)((char *)pc - (char *)di.dli_saddr) : 0L, pc, w32_tid(c));
+            fprintf(stderr, "recomp:   eax %08x ecx %08x edx %08x ebx %08x esi %08x edi %08x ebp %08x esp %08x | [esp] %08x %08x %08x %08x\n",
+                    c->eax, c->ecx, c->edx, c->ebx, c->esi, c->edi, c->ebp, c->esp,
+                    rt_r32(G_MEM, c->esp), rt_r32(G_MEM, c->esp + 4), rt_r32(G_MEM, c->esp + 8), rt_r32(G_MEM, c->esp + 12));
+            if (c->esi >= 0x10000 && c->esi < 0x7fff0000u) {        /* and the memory around esi */
+                fprintf(stderr, "recomp:   [esi-32..+32]:");
+                for (int k = -32; k < 32; k++) fprintf(stderr, "%s%02x", k % 16 ? " " : "\n     ", G_MEM[c->esi + (uint32_t)k]);
+                fprintf(stderr, "\n");
+            }
+            if (c->ecx >= 0x10000 && c->ecx < 0x7fff0000u) {        /* and at ecx, as text */
+                fprintf(stderr, "recomp:   [ecx] \"");
+                for (int k = 0; k < 120; k++) { uint8_t ch = G_MEM[c->ecx + (uint32_t)k]; fputc(ch >= 32 && ch < 127 ? ch : '.', stderr); }
+                fprintf(stderr, "\"\n");
+            }
         }
         if (w32_dispatch(c, EXCEPTION_ACCESS_VIOLATION, 0, 0, 2, info)) {
             /* The host page (16 KB on Apple Silicon, 4 KB on x86 Linux) is now accessible as a whole, so the game will never fault on the other guest pages

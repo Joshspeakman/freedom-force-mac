@@ -30,16 +30,37 @@ Players use their own copy. GOG's comes first; Steam's comes later.
 
 ## Status and installing
 
-Not playable yet: the recompiled game builds and links, and stops at its first call into the C runtime (see
-[`docs/PLAN.md`](docs/PLAN.md)). The installer is in place for when it runs, on an Apple Silicon Mac with the Xcode
-command line tools:
+Plays in test mode on an Apple Silicon Mac: a new campaign reaches mission 1 and plays, saves load, every map (68)
+loads and was toured, and the coverage test runs every character, power, state and effect without a crash. Not yet
+checked on screen: real full screen and the notch, the Retina cursor, listening to the sound, a whole campaign. The
+log is [`docs/PLAN.md`](docs/PLAN.md)'s "Done so far"; it is the status, not this paragraph. Installing needs the
+Xcode command line tools:
 
 ```sh
 ./install.sh --gog-installer "setup_freedom_force_1.3_(19478).exe"   # GOG's offline installer (brew install innoextract)
 ./install.sh --game-dir "/path/to/Freedom Force"                     # or a game folder copied from Windows
 ./install.sh --nightly                                               # "Freedom Force Nightly.app", from the nightly branch
+./install.sh --game-dir "/path/to/Freedom Force" --ff3r-dir "/path/to/Freedom Force vs the 3rd Reich"   # both games
 ```
+
+*Freedom Force vs the 3rd Reich* (GOG 1.0, build 22094) goes into the same app with `--ff3r-dir`. The launch window is
+laid out like the GTA Classics and Ghost Recon ones: a card for each game (its Steam screenshot and logo), the chosen
+game's main menu art across the top (the 3rd Reich's composed from its own menu layers at install time), a row of tiles
+(Display, Language, Key Guide, Files, Updates) and Quit / Play. The sequel's saves and settings go to
+`~/Games/FreedomForceNative/vs-3rd-reich`; reinstalls, updates and `--nightly` keep it. The drag-and-drop app
+(`recomp/setup/make_suite.sh` with `setup/suite.json`) is the same window as its own program (`recomp/host/ff_suite.m`):
+a game not set up yet shows Set Up, and dropping either game's GOG folder on the window or the app sets that game up.
 
 The app goes to `~/Applications`, and saves, settings and logs to `~/Games/FreedomForceNative`; the game folder is only
 read. For developers, `recomp/tools/ff_iterate.sh` builds and runs a short test session (`DS_TEST=1`, muted audio, a
 scratch data folder).
+
+## Crash log
+
+The launch window's **Crash Log** setting ("Keep a crash log") is on unless you turn it off. When the game stops
+unexpectedly, a short log is saved in the data folder's `crash-logs` folder (the newest 20 are kept) and shown to you,
+with Copy, Show the file and **Send report…**. It holds the game and its build, how it ended, where it stopped, your
+macOS version and Mac model, the display options and the end of the session log. Nothing personal is collected: the
+home folder, account and computer names, drive names and network addresses are removed, and no files or game media are
+included. Nothing is sent on its own: Send report opens a GitHub issue page with the text filled in, which you read and
+submit yourself (it needs a GitHub account). With the setting off, crashes are handled as before.

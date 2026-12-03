@@ -783,11 +783,23 @@ class Lifter:
         if o.type == X.X86_OP_IMM:
             t = o.imm & 0xffffffff
             if not (self.TLO <= t < self.THI): return push + 'rt_unhandled(c, 0x%08xu, "call outside code");' % t
-            callees.add(t); return '%sf_%08x(c); RELOAD;' % (push, t)
+            callees.add(t)
+            if self.setjmp_thunk(t):     # setjmp: a host _setjmp here, so longjmp can come back (runtime/win32/setjmp.c)
+                return '%sif (!_setjmp(*(jmp_buf *)rt_sj_site(c))) f_%08x(c); RELOAD; /* setjmp */' % (push, t)
+            return '%sf_%08x(c); RELOAD;' % (push, t)
         if o.type == X.X86_OP_MEM and not o.mem.base and not o.mem.index and (o.mem.disp & 0xffffffff) in self.imp_index:
-            k = self.imp_index[o.mem.disp & 0xffffffff]
-            return '%srt_import(c, %d); RELOAD; /* %s */' % (push, k, self.pe.imports[o.mem.disp & 0xffffffff])
+            k = self.imp_index[o.mem.disp & 0xffffffff]; name = self.pe.imports[o.mem.disp & 0xffffffff]
+            if name.split('!')[-1] in ('_setjmp3', '_setjmp'):
+                return '%sif (!_setjmp(*(jmp_buf *)rt_sj_site(c))) rt_import(c, %d); RELOAD; /* %s */' % (push, k, name)
+            return '%srt_import(c, %d); RELOAD; /* %s */' % (push, k, name)
         return '{ uint32_t t = %s; %srt_call(c, t); RELOAD; }' % (self.rd(i, o), push)
+
+    def setjmp_thunk(self, t):
+        """is t an import thunk (jmp [iat]) for the C runtime's _setjmp3 / _setjmp?"""
+        b = self.pe.bytes_at(t, 6)
+        if not b or b[:2] != b'\xff\x25': return False
+        name = self.pe.imports.get(struct.unpack('<I', b[2:6])[0], '')
+        return name.split('!')[-1] in ('_setjmp3', '_setjmp')
 
     def jmp(self, i, f, insns, callees):
         o = i.operands[0]
@@ -905,7 +917,7 @@ def main():
     ap.add_argument('--per-file', type=int, default=400)
     ap.add_argument('--imp-base', type=int, default=0, help='index of this image\'s first import in the global import table')
     ap.add_argument('--tag', default='', help='multi-image builds: file name prefix; tables come from tools/link_tables.py')
-    ap.add_argument('--game', default='ds2', choices=('ds2', 'fnv', 'ff'), help='which executable: HOOKS/OVERRIDES are Dungeon Siege II addresses')
+    ap.add_argument('--game', default='ds2', choices=('ds2', 'fnv', 'ff', 'ff3r'), help='which executable: HOOKS/OVERRIDES are Dungeon Siege II addresses')
     a = ap.parse_args()
     L = Lifter(a.exe, a.analysis); L.jt_cache = {}
     L.imp_index = {va: a.imp_base + k for k, (va, _) in enumerate(L.imports)}
@@ -919,7 +931,7 @@ def main():
     if not a.tag:
         from editions import identify, PROFILES
         edition = a.game if a.game != 'ds2' else identify(a.exe, prepared=True)
-        if edition in ('fnv', 'ff'):                              # Fallout: New Vegas, Freedom Force: none of the DS2 hooks apply
+        if edition in ('fnv', 'ff', 'ff3r'):                      # Fallout: New Vegas, Freedom Force (and vs the 3rd Reich): none of the DS2 hooks apply
             L.hooks = {}; L.overrides = {}
         elif edition == 'broken-world':
             L.guest_flow = True

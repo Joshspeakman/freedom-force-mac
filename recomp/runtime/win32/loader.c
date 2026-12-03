@@ -338,6 +338,7 @@ static void bind_imports(int k)
         const char *full = rt_imptab[j].name, *bang = strchr(full, '!'); char dll[64];
         snprintf(dll, sizeof dll, "%.*s", (int)(bang - full), full);
         int t = image_index(dll);
+        { int w32_runtime_owned(const char *); if (t > 0 && bang[1] != '#' && w32_runtime_owned(bang + 1)) t = -1; }   /* setjmp.c */
         if (t > 0 && k == 0 && !strncasecmp(dll, "mss32", 5)) {                 /* the game's Miles: recompiled or native */
             const char *m = getenv("W32_MILES"); if (m && !strcmp(m, "native")) t = -1;
         }

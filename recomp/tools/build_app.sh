@@ -11,11 +11,12 @@ NAME=DungeonSiegeNative; [[ " ${EDITION_FLAGS[*]:-} " == *" -DFNV_EDITION "* ]] 
 [[ " ${EDITION_FLAGS[*]:-} " == *" -DFF_EDITION "* ]] && NAME=FreedomForceNative     # the Nightly app keeps this executable name
 LAUNCHER="$HERE/host/launcher.m"
 [[ "$NAME" == FreedomForceNative ]] && LAUNCHER="$HERE/host/ff_launcher.m"
+[[ " ${EDITION_FLAGS[*]:-} " == *" -DFF3R_EDITION "* ]] && NAME=FreedomForce3R        # Freedom Force vs the 3rd Reich: beside it in the app
 clang -c -O2 -fobjc-arc -Wall -Wno-unused-function ${EDITION_FLAGS[@]+"${EDITION_FLAGS[@]}"} -I "$HERE/runtime" -DDS_BUILD="\"$BUILD\"" -o "$OUT/obj/host/main.o" "$HERE/host/main.m"
 clang -c -O2 -g -fobjc-arc -Wall -Wno-unused-function -o "$OUT/obj/host/renderer.o" "$ROOT/src/renderer/renderer.m"
 clang -c -O2 -fobjc-arc -Wall -Wno-unused-function ${EDITION_FLAGS[@]+"${EDITION_FLAGS[@]}"} -DDS_BUILD="\"$BUILD\"" -o "$OUT/obj/host/launcher.o" "$LAUNCHER"
 clang -c -O2 -fobjc-arc -Wall -Wno-unused-function -o "$OUT/obj/host/test_lab.o" "$HERE/host/test_lab.m"
 clang -o "$APP/$NAME" "$OUT"/obj/*.o "$OUT"/obj/rt/*.o "$OUT"/obj/rt/mojo/*.o "$OUT"/obj/host/*.o \
-  -framework AppKit -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework CoreFoundation -framework AudioToolbox -lz
+  -framework AppKit -framework GameController -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework CoreFoundation -framework AudioToolbox -lz
 cp "$ROOT/src/renderer/shaders.metal" "$ROOT/src/dsr/dsr_snapshot.bin" "$APP/"
 echo "$APP/$NAME"

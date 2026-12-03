@@ -30,6 +30,8 @@ EXE="$OUT/DungeonSiege2.exe"; [[ -f "$OUT/FalloutNV.exe" ]] && EXE="$OUT/Fallout
 EDITION_FLAGS=()
 if [[ -f "$OUT/fforce.exe" ]]; then
   EDITION_FLAGS=(-DFF_EDITION); [[ "$(uname -m)" == arm64 ]] && EDITION_FLAGS+=(-DRT_TSO)   # as the lifted code (build_ff.sh)
+elif [[ -f "$OUT/ffvt3r.exe" ]]; then                    # Freedom Force vs the 3rd Reich (build_ff3r.sh): the same host and runtime
+  EDITION_FLAGS=(-DFF_EDITION -DFF3R_EDITION); [[ "$(uname -m)" == arm64 ]] && EDITION_FLAGS+=(-DRT_TSO)
 elif [[ -f "$EXE" ]]; then
   EDITION=$(PYTHONPATH="$HERE/tools" python3 -c 'import sys; from editions import identify; print(identify(sys.argv[1], prepared=True))' "$EXE" 2>/dev/null || echo gog)
   [[ "$EDITION" == broken-world ]] && EDITION_FLAGS=(-DDS2_BROKEN_WORLD)

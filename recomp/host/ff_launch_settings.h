@@ -14,12 +14,13 @@ static int ff_session_lock(NSString *data, BOOL update)
 static NSDictionary *ff_settings(NSDictionary *saved)
 {
     NSMutableDictionary *s = [@{@"resolution": @"display", @"frameRate": @"120", @"notch": @"below",
-                                 @"fullscreen": @YES, @"vsync": @YES, @"language": @"English"} mutableCopy];
-    for (NSString *key in @[@"resolution", @"frameRate", @"notch", @"language"])
+                                 @"fullscreen": @YES, @"vsync": @YES, @"crashLog": @YES, @"language": @"English", @"game": @"ff"} mutableCopy];
+    for (NSString *key in @[@"resolution", @"frameRate", @"notch", @"language", @"game"])
         if ([saved[key] isKindOfClass:NSString.class]) s[key] = saved[key];
-    for (NSString *key in @[@"fullscreen", @"vsync"])
+    for (NSString *key in @[@"fullscreen", @"vsync", @"crashLog"])   /* (crashLog: the crash log, crash_log.h; on unless turned off) */
         if ([saved[key] isKindOfClass:NSNumber.class]) s[key] = @([saved[key] boolValue]);
     if (![@[@"English", @"German", @"French"] containsObject:s[@"language"]]) s[@"language"] = @"English";
+    if (![@[@"ff", @"ff3r"] containsObject:s[@"game"]]) s[@"game"] = @"ff";   /* which game Play starts (an app with both) */
     if (![@[@"below", @"around"] containsObject:s[@"notch"]]) s[@"notch"] = @"below";
     if (![@[@"30", @"60", @"120", @"unlimited"] containsObject:s[@"frameRate"]]) s[@"frameRate"] = @"120";
     int w = 0, h = 0; char extra;
@@ -41,6 +42,8 @@ static void ff_apply_settings(NSDictionary *s)
     setenv("DSR_FPSCAP", [s[@"frameRate"] isEqual:@"unlimited"] ? "0" : [s[@"frameRate"] UTF8String], 1);
     setenv("DSR_VSYNC", [s[@"vsync"] boolValue] ? "1" : "0", 1);
     setenv("FF_LANGUAGE", [s[@"language"] UTF8String], 1);
+    setenv("CRASH_LOG", [s[@"crashLog"] boolValue] ? "1" : "0", 1);   /* the crash log (main.m), both games' binaries */
+    setenv("FF_SETTINGS_SET", "1", 1);   /* the other game's binary, started from this window, keeps these */
     fprintf(stderr, "Freedom Force settings: resolution=%s windowed=%s notch=%s fps=%s vsync=%s language=%s\n",
             getenv("DS_RESOLUTION"), getenv("DS_WINDOWED"), getenv("DS_NOTCH"), getenv("DSR_FPSCAP"), getenv("DSR_VSYNC"), getenv("FF_LANGUAGE"));
 }
