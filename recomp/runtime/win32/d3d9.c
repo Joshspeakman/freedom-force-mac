@@ -1163,6 +1163,11 @@ static void trace_draw(Dev9 *d, const char *kind, uint32_t prim, uint32_t n, con
     fprintf(stderr, "draw: %s prim %u n %u vs %08x ps %s%08x fvf %x%s | rt %ux%u | z %u/%u zw %u cw %x cull %u blend %u (%u,%u) atest %u/%u ref %u",
             kind, prim, n, shash(d->vs), d->ps ? "" : "FF:", shash(d->ps), d->fvf, d->decl ? " decl" : "", d->rt ? d->rt->w : 0, d->rt ? d->rt->h : 0,
             d->rs[7], d->rs[23], d->rs[14], d->rs[168], d->rs[22], d->rs[27], d->rs[19], d->rs[20], d->rs[15], d->rs[25], d->rs[24]);
+    if (d->rs[52]) fprintf(stderr, " | stencil fn %u ref %u fail %u zfail %u pass %u mask %x/%x 2s %u", d->rs[56], d->rs[57], d->rs[53], d->rs[54], d->rs[55], d->rs[58], d->rs[59], d->rs[185]);
+    if (d->rs[28]) { float fs, fe; memcpy(&fs, &d->rs[36], 4); memcpy(&fe, &d->rs[37], 4);
+        fprintf(stderr, " | fog %08x table %u vertex %u range %u start %g end %g", d->rs[34], d->rs[35], d->rs[140], d->rs[48], fs, fe); }
+    if (d->rs[171] > 1) fprintf(stderr, " | blendop %u sep %u", d->rs[171], d->rs[206]);
+    fprintf(stderr, " | tf %08x", d->rs[60]);
     if (d->ps) {                                       /* a pixel shader: every bound sampler (C cube, V volume) */
         for (int st = 0; st < 16; st++) if (d->tex[st]) { Tex9 *t = d->tex[st];
             fprintf(stderr, " | s%d %s%ux%u f%u", st, t->type == O9_CUBE ? "C" : t->type == O9_VOLTEX ? "V" : "", t->w, t->h, t->fmt); }
@@ -1179,7 +1184,8 @@ static void trace_draw(Dev9 *d, const char *kind, uint32_t prim, uint32_t n, con
         fprintf(stderr, " | lit %u amb %08x dmat %u col %u", d->rs[137], d->rs[139], d->rs[145], d->rs[141]);
         if (d->decl) for (int k = 0; k < d->decl->n; k++) fprintf(stderr, " [s%d+%d t%d u%d/%d]", d->decl->e[k].stream, d->decl->e[k].off, d->decl->e[k].type, d->decl->e[k].usage, d->decl->e[k].uidx);
         if (d->rs[137]) { float m[17]; memcpy(m, d->material, 68); fprintf(stderr, " mat d(%.2f %.2f %.2f) a(%.2f %.2f %.2f) e(%.2f %.2f %.2f) lights", m[0], m[1], m[2], m[4], m[5], m[6], m[12], m[13], m[14]);
-            for (int j = 0; j < d->nlights_on; j++) { const struct D9Light *l = &d->lights[d->lights_on[j]]; uint32_t ty; float lf[26]; memcpy(&ty, l->data, 4); memcpy(lf, l->data + 4, 100); fprintf(stderr, " %u:t%u d(%.2f %.2f %.2f) a(%.2f %.2f %.2f)", l->idx, ty, lf[0], lf[1], lf[2], lf[8], lf[9], lf[10]); } }
+            for (int j = 0; j < d->nlights_on; j++) { const struct D9Light *l = &d->lights[d->lights_on[j]]; uint32_t ty; float lf[26]; memcpy(&ty, l->data, 4); memcpy(lf, l->data + 4, 100); fprintf(stderr, " %u:t%u d(%.2f %.2f %.2f) a(%.2f %.2f %.2f)", l->idx, ty, lf[0], lf[1], lf[2], lf[8], lf[9], lf[10]);
+                if (ty != 3) fprintf(stderr, " p(%.1f %.1f %.1f) r %.1f att %g %g %g", lf[12], lf[13], lf[14], lf[18], lf[20], lf[21], lf[22]); } }
     }
     fprintf(stderr, "%s%s\n", skip ? " SKIPPED: " : "", skip ? skip : "");
 }

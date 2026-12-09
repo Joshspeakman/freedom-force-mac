@@ -2,6 +2,7 @@
 #include "w32.h"
 #include "edition.h"
 #include <setjmp.h>
+#include <sys/stat.h>
 extern __thread jmp_buf *fault_jmp; extern __thread uint32_t fault_pc; extern __thread const char *fault_what;
 extern __thread jmp_buf *w32_exit_jmp;
 extern char w32_drive_c[1024], w32_game_overlay[1024];
@@ -12,6 +13,20 @@ int w32_prepare(const char *exe, const char *game_dir, const char *drive_c, cons
     snprintf(w32_game_dir, sizeof w32_game_dir, "%s", game_dir);
     snprintf(w32_drive_c, sizeof w32_drive_c, "%s", drive_c);
     snprintf(w32_game_overlay, sizeof w32_game_overlay, "%s", overlay ? overlay : "");
+    /* GOG's installers keep some of the game's files in __support/app and copy them into the game folder as the install
+     * ends; a folder unpacked from the installer (innoextract) still has them there. Freedom Force vs the 3rd Reich's
+     * System folder is one: its Python scripts (init, startup, ai, goal) and Python's own library (System/PythonLib).
+     * Without them every mission script fails to import, so a mission starts without its script: no cutscene or
+     * tutorial, the default daylight instead of the mission's lighting. That folder is read as a layer over the game
+     * folder (files.c), as the installer would have placed it; nothing is written into the game folder. */
+    {
+        extern char w32_game_layer[1024]; char sup[1100]; struct stat st;
+        snprintf(sup, sizeof sup, "%s/__support/app", game_dir);
+        if (!w32_game_layer[0] && overlay && *overlay && !stat(sup, &st) && S_ISDIR(st.st_mode)) {
+            snprintf(w32_game_layer, sizeof w32_game_layer, "%s", sup);
+            fprintf(stderr, "w32: GOG's support files read from %s, as its installer would have placed them\n", sup);
+        }
+    }
     w32_deterministic = 0;
 #ifdef MODERN_EDITION
     rt_cpuid_sse2 = 1;                         /* an SSE2 CPU: the code was compiled for one (tools/sse.py lifts it) */
